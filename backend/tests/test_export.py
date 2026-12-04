@@ -44,7 +44,7 @@ def test_export_headers_match_spec_list(db):
         "Organization Name", "DBA Name", "Specialty", "Organization Type", "Parent Organization", "Business Phone",
         "Fax", "Contact Person", "Contact Title", "Contact Phone", "Address", "City", "State", "ZIP", "NPI",
         "Lead Score", "Lead Priority", "Outreach Status", "Source", "Collected On",
-        "Last Contacted", "Next Follow-up", "Suppressed", "Website", "Email", "Decision-maker"]
+        "Last Contacted", "Next Follow-up", "Suppressed", "Website", "Email", "Decision-maker", "Found In"]
 
 
 def test_export_has_new_columns_and_marks_suppressed(db):
@@ -114,7 +114,7 @@ def test_header_frozen_and_filtered(db):
     seed(db, "A Clinic", "1111111111")
     ws = export(db)["All Leads"]
     assert ws.freeze_panes == "A2"
-    assert ws.auto_filter.ref == "A1:Z2"
+    assert ws.auto_filter.ref == "A1:AA2"
     assert ws["A1"].font.bold
 
 

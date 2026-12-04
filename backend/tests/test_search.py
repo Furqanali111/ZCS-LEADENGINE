@@ -138,6 +138,28 @@ def test_rerun_keeps_crm_status(db, session_factory):
     assert org.name != "Edited Locally"  # data fields are refreshed from the source
 
 
+def test_same_lead_in_two_specialty_searches_is_one_row_under_both(db, session_factory):
+    from app.schemas import LeadFilters
+    from app.services.leads import lead_query, searched_specialties
+    fetch = fake({"NPI-2": [NPI2]})
+    run(session_factory, make_job(db, specialty="Internal Medicine", include_solo=False, include_subparts=True), fetch)
+    rows = db.scalars(select(Organization)).all()
+    rows[0].crm_status = "called"  # worked ten days before the second search
+    db.commit()
+    first = len(rows)
+    run(session_factory, make_job(db, specialty="geriatric medicine ", include_solo=False, include_subparts=True), fetch)
+    noise = make_job(db, specialty="Enrich existing leads", include_practices=False, include_solo=False)
+    db.add(SearchJobLead(search_job_id=noise, organization_id=rows[0].id, was_new=False))
+    db.commit()
+    db.expire_all()
+    assert count(db, Organization) == first  # still one row per NPI
+    assert db.get(Organization, rows[0].id).crm_status == "called"  # the second search kept the status
+    assert searched_specialties(db, [rows[0].id])[rows[0].id] == ["geriatric medicine", "Internal Medicine"]  # no job-name noise
+    for name in ("internal medicine", "Geriatric"):
+        ids = set(db.scalars(lead_query(LeadFilters(specialty=name)).with_only_columns(Organization.id)))
+        assert rows[0].id in ids and len(ids) == first
+
+
 def test_excluded_subparts_counted(db, session_factory):
     job_id = make_job(db, include_solo=False, include_subparts=False)
     run(session_factory, job_id, fake({"NPI-2": [NPI2]}))

@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.constants import CLOSED_STATUSES
-from app.models import Contact, LeadScore, Location, Organization, OrganizationPhone, SearchJobLead, SourceRecord
+from app.models import Contact, LeadScore, Location, Organization, OrganizationPhone, SearchJob, SearchJobLead, SourceRecord
 from app.schemas import LeadFilters
 from app.services.scoring import ScoreResult, load_config, score
 from app.sources.npi_registry import normalize
@@ -78,6 +78,23 @@ def _contains(column, text: str):
     return column.ilike(f"%{escaped}%", escape="\\")
 
 
+# Enrich and Find emails jobs link leads too but run no search (both phases off), so their names are not specialties.
+_REAL_SEARCH = or_(SearchJob.include_practices, SearchJob.include_solo)
+
+
+def searched_specialties(session: Session, org_ids: list) -> dict:
+    """Every specialty each lead was found under, one entry per name ignoring case. A lead is one row however many searches hit it."""
+    if not org_ids:
+        return {}
+    rows = session.execute(select(SearchJobLead.organization_id, SearchJob.specialty)
+                           .join(SearchJob, SearchJob.id == SearchJobLead.search_job_id)
+                           .where(SearchJobLead.organization_id.in_(org_ids), _REAL_SEARCH).distinct()).all()
+    names: dict = {}
+    for org_id, specialty in sorted(rows, key=lambda r: r[1].strip().lower()):
+        names.setdefault(org_id, {}).setdefault(specialty.strip().lower(), specialty.strip())
+    return {k: list(v.values()) for k, v in names.items()}
+
+
 def _search(q: str):
     """One box over every text column of the lead, its contacts, extra phones and locations.
     Phone columns also match on digits only, so "(602) 555-0100" finds 6025550100."""
@@ -112,7 +129,9 @@ def lead_query(filters: LeadFilters) -> Select:
     if filters.q and filters.q.strip():
         stmt = stmt.where(_search(filters.q.strip()))
     if filters.specialty and filters.specialty.strip():
-        stmt = stmt.where(_contains(o.primary_taxonomy_desc, filters.specialty.strip()))
+        found_by = exists().where(SearchJobLead.organization_id == o.id, SearchJob.id == SearchJobLead.search_job_id,
+                                  _REAL_SEARCH, _contains(SearchJob.specialty, filters.specialty.strip()))
+        stmt = stmt.where(or_(_contains(o.primary_taxonomy_desc, filters.specialty.strip()), found_by))
     for col, val in ((o.state, filters.state), (o.organization_type, filters.organization_type),
                      (o.priority, filters.priority), (o.crm_status, filters.crm_status)):
         if val is not None:

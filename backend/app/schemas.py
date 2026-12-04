@@ -341,6 +341,7 @@ class LeadOut(BaseModel):
     last_contacted_at: datetime | None
     next_follow_up_at: date | None
     suppressed: bool = False
+    specialties: list[str] = []  # every specialty searched that found this lead
     website: str | None
     enrichment_status: str
     website_evidence: dict | None

@@ -11,13 +11,13 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.models import Organization, SourceRecord
 from app.schemas import LeadFilters
-from app.services.leads import lead_query, primary_email, sorted_contacts
+from app.services.leads import lead_query, primary_email, searched_specialties, sorted_contacts
 from app.services.suppression import suppressed_ids
 
 HEADERS = ["Organization Name", "DBA Name", "Specialty", "Organization Type", "Parent Organization", "Business Phone",
            "Fax", "Contact Person", "Contact Title", "Contact Phone", "Address", "City", "State", "ZIP", "NPI",
            "Lead Score", "Lead Priority", "Outreach Status", "Source", "Collected On",
-           "Last Contacted", "Next Follow-up", "Suppressed", "Website", "Email", "Decision-maker"]
+           "Last Contacted", "Next Follow-up", "Suppressed", "Website", "Email", "Decision-maker", "Found In"]
 CONTACT_HEADERS = ["Organization Name", "NPI", "First Name", "Last Name", "Title", "Phone", "Role", "Email"]
 SOURCE_NAMES = {"npi_registry": "CMS NPI Registry"}
 # Light fills with dark text; the label is always in the cell, so colour is never the only signal.
@@ -72,6 +72,7 @@ def build_workbook(session: Session, *, filters: LeadFilters | None, ids: list[U
     orgs = session.scalars(stmt.options(*LOADS).order_by(o.fit_score.desc().nulls_last(), o.name, o.id)).all()
 
     hit = suppressed_ids(session, [x.id for x in orgs])  # one bulk lookup
+    found = searched_specialties(session, [x.id for x in orgs])
 
     wb = Workbook()
     leads = wb.active
@@ -99,7 +100,7 @@ def build_workbook(session: Session, *, filters: LeadFilters | None, ids: list[U
             src.collected_at.replace(tzinfo=None).date() if src else None,  # UTC calendar date
             org.last_contacted_at.astimezone().date() if org.last_contacted_at else None,  # local calendar date
             org.next_follow_up_at, "Yes" if org.id in hit else None,
-            org.website, primary_email(org), decision_maker,
+            org.website, primary_email(org), decision_maker, ", ".join(found.get(org.id, [])) or None,
         ])
         row = leads.max_row
         for col in (20, 21, 22):

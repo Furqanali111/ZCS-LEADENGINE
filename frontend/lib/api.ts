@@ -106,6 +106,7 @@ export type Lead = {
   organization_type: string;
   parent_organization_name: string | null;
   primary_taxonomy_desc: string | null;
+  specialties: string[]; // every specialty searched that found this lead
   phone: string | null;
   fax: string | null;
   city: string | null;
