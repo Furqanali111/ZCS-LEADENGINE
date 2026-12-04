@@ -300,6 +300,9 @@ export function LeadsTable({
                     {show("specialty") && (
                       <TableCell className="min-w-36 whitespace-normal" title={l.primary_taxonomy_desc ?? undefined}>
                         {l.primary_taxonomy_desc ?? NONE}
+                        {l.specialties.length > 0 && (
+                          <div className="text-xs text-muted-foreground">Found in: {l.specialties.join(", ")}</div>
+                        )}
                       </TableCell>
                     )}
                     {show("location") && (

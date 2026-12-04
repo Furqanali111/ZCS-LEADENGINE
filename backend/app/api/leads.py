@@ -5,7 +5,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy import func, or_, select, update
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import Session, joinedload, object_session, selectinload
 
 from app.constants import CLOSED_STATUSES
 from app.db import get_session
@@ -16,7 +16,7 @@ from app.services.activities import add_activity, change_status
 from app.services.maps import enrich_maps, maps_url
 from app.services.related import related_leads
 from app.sources import gmaps
-from app.services.leads import lead_query, primary_email, rescore_org, sorted_contacts
+from app.services.leads import lead_query, primary_email, rescore_org, searched_specialties, sorted_contacts
 from app.services.suppression import suppressed_ids
 
 router = APIRouter(prefix="/api/leads")
@@ -64,7 +64,7 @@ LOADS = (selectinload(Organization.contacts), selectinload(Organization.location
          joinedload(Organization.score), selectinload(Organization.source_records).defer(SourceRecord.raw))
 # The table needs only contacts and phones; locations, score and source feed the expanded row, which fetches GET /{id}.
 LIST_LOADS = (selectinload(Organization.contacts), selectinload(Organization.phones))
-PLAIN = [f for f in LeadOut.model_fields if f not in ("contact", "contacts", "primary_email", "phones", "locations", "score", "source", "suppressed")]
+PLAIN = [f for f in LeadOut.model_fields if f not in ("contact", "contacts", "primary_email", "phones", "locations", "score", "source", "suppressed", "specialties")]
 
 
 def _phones(org: Organization, npi_src: SourceRecord | None = None) -> list[dict]:
@@ -74,8 +74,11 @@ def _phones(org: Organization, npi_src: SourceRecord | None = None) -> list[dict
                    "differs_from_npi": p.differs_from_npi, "listing_address": p.listing_address} for p in sorted(org.phones, key=lambda p: p.collected_at)]
 
 
-def _out(org: Organization, suppressed: bool = False, light: bool = False) -> LeadOut:
-    """light: the list row, built without locations, score and source (not loaded, so touching them would query per row)."""
+def _out(org: Organization, suppressed: bool = False, light: bool = False, specialties: list[str] | None = None) -> LeadOut:
+    """light: the list row, built without locations, score and source (not loaded, so touching them would query per row).
+    specialties: the list passes them in one query for the whole page; a single lead looks its own up."""
+    if specialties is None:
+        specialties = searched_specialties(object_session(org), [org.id]).get(org.id, [])
     by_role = {c.role: c for c in org.contacts}
     src = None if light else max(org.source_records, key=lambda s: s.collected_at, default=None)
     return LeadOut.model_validate({
@@ -88,6 +91,7 @@ def _out(org: Organization, suppressed: bool = False, light: bool = False) -> Le
         "locations": [] if light else org.locations,
         "score": None if light else org.score,
         "suppressed": suppressed,
+        "specialties": specialties,
         "source": {"source_key": src.source_key, "collected_at": src.collected_at} if src else None,
     }, from_attributes=True)
 
@@ -106,7 +110,9 @@ def list_leads(filters: Annotated[LeadFilters, Query()], session: Session = Depe
     orgs = [r[0] for r in rows]
     total = rows[0][1] if rows else session.scalar(select(func.count()).select_from(base.subquery()))
     hit = suppressed_ids(session, [o.id for o in orgs])
-    return LeadPage(items=[_out(o, o.id in hit, light=True) for o in orgs], total=total, page=page, page_size=page_size)
+    found = searched_specialties(session, [o.id for o in orgs])
+    return LeadPage(items=[_out(o, o.id in hit, light=True, specialties=found.get(o.id, [])) for o in orgs],
+                    total=total, page=page, page_size=page_size)
 
 
 def _load(session: Session, lead_id: str, options=()) -> Organization:

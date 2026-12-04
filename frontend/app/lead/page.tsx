@@ -217,6 +217,7 @@ function LeadDetail() {
           </div>
           <p className="text-sm text-muted-foreground">
             {[lead.primary_taxonomy_desc, [lead.city, lead.state].filter(Boolean).join(", ")].filter(Boolean).join(" | ")}
+            {lead.specialties.length > 0 && ` | Found in: ${lead.specialties.join(", ")}`}
           </p>
           {why && <p className="max-w-3xl text-sm">{why}</p>}
           <div className="flex flex-wrap items-end gap-4">
