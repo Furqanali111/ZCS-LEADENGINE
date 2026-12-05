@@ -205,3 +205,11 @@ def test_non_string_items_are_skipped():
     assert v.verify_website(text, phones=[None, 8135550142, "8135550142"], name="Zzz", city=None) == "phone"
     assert v.verify_website(text, phones=[None, 8135550142], name=None, city=5) is None
     assert v.verify_website(None, phones=None, name="Abc", city="Def") is None
+
+
+def test_blog_posts_are_not_team_pages_and_directories_are_blocked():
+    links = [("https://s.com/blog/the-truth-about-whitening", "Read"), ("https://s.com/about-dr-lee", "About"),
+             ("https://s.com/news/team-lunch", "News")]
+    assert v.relevant_links(links, "s.com", words=("team", "about")) == ["https://s.com/about-dr-lee"]
+    assert v.blocked_host("www.plaindoctor.com") and v.blocked_host("jane.dr-leonardo.com")
+    assert v.candidate_roots(["https://npimap.com/x", "https://real-dental.com/"]) == ["https://real-dental.com/"]

@@ -14,6 +14,12 @@ BLOCKED_DOMAINS = frozenset(
         "youtube.com", "yellowpages.com", "manta.com", "bbb.org", "mapquest.com",
         "npino.com", "npiprofile.com", "doximity.com", "usnews.com", "ratemds.com",
         "wikipedia.org",
+        # directories, people-search and data brokers that search keeps returning for NPI leads (seen in job logs, 2026-12-05)
+        "npimap.com", "opennpi.com", "plaindoctor.com", "npiguide.com", "topnpi.com", "medicarelist.com", "healthcare4ppl.com",
+        "medifind.com", "carescout.com", "birdeye.com", "nears.me", "opendi.us", "demandforce.com", "us-business.info",
+        "bizprofile.net", "clearlyrated.com", "clearlyrated.ai", "rocketreach.co", "zoominfo.com", "cbinsights.com", "prospeo.io",
+        "indeed.com", "truepeoplesearch.net", "truthfinder.com", "anywho.com",
+        "dr-leonardo.com",  # one auto-made profile page per doctor, no contact page, never the practice's own site
     }
 )  # any .gov host is blocked separately
 
@@ -173,6 +179,8 @@ def relevant_links(links: list[tuple[str, str]], site_domain: str, limit: int = 
         except ValueError:
             continue
         hay = f"{text} {parts.path}".lower()
+        if re.search(r"/(blog|news|articles?|posts?)(/|$)", parts.path.lower()):
+            continue  # a blog post that says "about" or "team" is not the page we want
         if any(w in hay for w in words) and url not in out:
             out.append(url)
     return sorted(out, key=lambda u: "contact" not in u.lower())[:limit]
