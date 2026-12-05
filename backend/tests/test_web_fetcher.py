@@ -240,3 +240,13 @@ def test_first_url_on_private_host_refused():
 def test_bogus_charset_falls_back_to_utf8():
     f, _, _ = make({"/": httpx.Response(200, headers={"content-type": "text/html; charset=bogus-9"}, content=b"<p>caf\xc3\xa9</p>")})
     assert f.get("https://a.com/").html == "<p>café</p>"
+
+
+def test_robots_redirected_to_www_is_not_fetched_twice():
+    www = "https://www.a.com/"
+    f, log, _ = make({("a.com", "/robots.txt"): httpx.Response(301, headers={"location": www + "robots.txt"}),
+                      ("a.com", "/"): httpx.Response(301, headers={"location": www}),
+                      ("www.a.com", "/robots.txt"): httpx.Response(200, text="User-agent: *\nAllow: /"),
+                      ("www.a.com", "/"): ok()})
+    assert f.get("https://a.com/") == Page(www, "<html>hi</html>")
+    assert log.count(www + "robots.txt") == 1

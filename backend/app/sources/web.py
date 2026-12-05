@@ -93,6 +93,8 @@ class PoliteFetcher:
                 return None
             rp = RobotFileParser()
             rp.parse(body.decode("utf-8", "replace").splitlines() if resp.status_code == 200 else [])
+            parts = urlsplit(url)  # robots.txt that redirected to www: the page redirect will ask for that origin next, so keep it
+            self._robots.setdefault(f"{parts.scheme}://{parts.netloc.lower()}", rp)
             return rp  # other 4xx: no robots file, everything allowed
         return None  # redirect loop
 

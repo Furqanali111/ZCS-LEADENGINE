@@ -25,7 +25,7 @@ SOURCE_KEY = "practice_website"
 SKIP = ("enriched", "rejected_by_user")
 COUNTERS = ("enrich_attempted", "websites_found", "no_website_found", "emails_found", "people_found",
             "pages_fetched", "blocked_by_robots", "skipped", "enrich_failures")
-TEAM_WORDS = ("team", "staff", "provider", "doctor", "physician", "leadership", "about", "meet", "management", "who-we-are")
+TEAM_WORDS = ("team", "staff", "provider", "doctor", "physician", "leadership", "about", "meet", "who-we-are")  # no "management": it matches clinical pages like oral-airway-management
 TEAM_FALLBACKS = ("our-team", "team", "providers", "about", "about-us")  # tried in order when the home page links to no team page
 TEAM_PAGES = 2  # at most this many team/about pages per website, and only while no email names a person
 AUTH_MESSAGE = "Brave Search rejected the API key. Check BRAVE_API_KEY and resume the job."
