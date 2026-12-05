@@ -19,7 +19,7 @@ BLOCKED_DOMAINS = frozenset(
 
 MAX_CHARS = 2_000_000  # shortcut: longer inputs are truncated, not a real practice page
 LINK_WORDS = ("contact", "about", "team", "staff", "provider", "doctor", "physician", "leadership", "meet", "location", "management", "who-we-are")
-FALLBACK_PATHS = ("contact", "contact-us", "about", "about-us")  # tried when the home page links to none of the above
+FALLBACK_PATHS = ("contact", "contact-us")  # tried in order, stopping at the first that loads, when the home page links to no contact page
 BAD_EMAIL_ENDINGS = (".png", ".jpg", ".gif", ".svg", ".webp", ".pdf")
 NAME_SUFFIXES = {"pllc", "llc", "inc", "pc", "dds"}
 SKIP_TAGS = {"script", "style", "noscript", "template", "head"}
@@ -162,7 +162,7 @@ def page_links(html: str, base_url: str) -> list[tuple[str, str]]:
     return out
 
 
-def relevant_links(links: list[tuple[str, str]], site_domain: str, limit: int = 6) -> list[str]:
+def relevant_links(links: list[tuple[str, str]], site_domain: str, limit: int = 6, words: tuple[str, ...] = LINK_WORDS) -> list[str]:
     """Contact pages first (the emails live there), then about, team and staff pages, in page order."""
     out: list[str] = []
     for url, text in links:
@@ -173,7 +173,7 @@ def relevant_links(links: list[tuple[str, str]], site_domain: str, limit: int = 
         except ValueError:
             continue
         hay = f"{text} {parts.path}".lower()
-        if any(w in hay for w in LINK_WORDS) and url not in out:
+        if any(w in hay for w in words) and url not in out:
             out.append(url)
     return sorted(out, key=lambda u: "contact" not in u.lower())[:limit]
 

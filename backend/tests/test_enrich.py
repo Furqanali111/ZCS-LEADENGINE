@@ -15,9 +15,9 @@ SECRET = "BSA-secret-key"
 
 HOME = """<html><body><h1>Lone Star Family Care, Austin</h1><p>Call (512) 555-0101 or other@gmail.com</p>
 <a href="/team">Our Team</a><a href="/contact">Contact</a></body></html>"""
-TEAM = """<html><body><p>Jane Doe, Practice Manager, jane@lonestar.example</p>
-<p>Email info@lonestar.example</p></body></html>"""
-CONTACT = "<html><body><p>Reach us at billing@lonestar.example or other@gmail.com</p></body></html>"
+TEAM = "<html><body><p>Zed Zee, Owner, zed@lonestar.example</p></body></html>"  # never fetched: only the contact page is
+CONTACT = """<html><body><p>Jane Doe, Practice Manager, jane@lonestar.example</p>
+<p>Email info@lonestar.example</p><p>Reach us at billing@lonestar.example or other@gmail.com</p></body></html>"""
 
 
 def site(pages: dict[str, str], calls: list | None = None):
@@ -72,7 +72,7 @@ def test_phone_match_stores_website_contacts_and_evidence(db):
     rows = {(c.role, c.first_name, c.last_name): c for c in web_contacts(db, org)}
     jane = rows[("staff", "Jane", "Doe")]
     assert (jane.title, jane.email, jane.email_status) == ("practice manager", "jane@lonestar.example", "found_on_page")
-    assert jane.source_url == "https://lonestar.example/team" and jane.collected_at == NOW
+    assert jane.source_url == "https://lonestar.example/contact" and jane.collected_at == NOW
     general = rows[("general", "", "info@lonestar.example")]
     assert general.email == "info@lonestar.example" and general.first_name == ""
     assert ("general", "", "other@gmail.com") in rows  # free mail accepted on a phone-verified site only
@@ -181,7 +181,7 @@ def test_job_counts_and_commits_per_lead(db, session_factory):
         return site(GOOD)(url)
     assert run(session_factory, jid, lambda q: ["https://lonestar.example/"], fetch, stats=stats) == "done"
     c = job(db, jid).counters
-    assert c["enrich_attempted"] == 1 and c["websites_found"] == 1 and c["pages_fetched"] == 3
+    assert c["enrich_attempted"] == 1 and c["websites_found"] == 1 and c["pages_fetched"] == 2
     assert c["enrich_failures"] == 0 and c["blocked_by_robots"] == 0
     db.expire_all()
     assert db.get(Organization, org.id).enrichment_status == "enriched"
@@ -312,7 +312,7 @@ def contacts_by(db, org):
 def test_email_goes_only_to_person_it_names(db):
     org = lead(db)
     team = "<p>Jane Doe, Practice Manager. John Roe, Owner, john@lonestar.example. jane@lonestar.example</p>"
-    enrich(db, org, pages={**GOOD, "https://lonestar.example/team": team})
+    enrich(db, org, pages={**GOOD, "https://lonestar.example/contact": team})
     rows = contacts_by(db, org)
     assert rows[("staff", "Jane", "Doe")].email == "jane@lonestar.example"
     assert rows[("staff", "John", "Roe")].email == "john@lonestar.example"
@@ -323,7 +323,7 @@ def test_email_goes_only_to_person_it_names(db):
 def test_unrelated_address_is_general_and_whole_token_only(db):
     org = lead(db)
     team = "<p>Ann Lee, Owner</p><p>mail leeds@lonestar.example</p><p>lee.ann@lonestar.example</p>"
-    enrich(db, org, pages={**GOOD, "https://lonestar.example/team": team})
+    enrich(db, org, pages={**GOOD, "https://lonestar.example/contact": team})
     rows = contacts_by(db, org)
     assert rows[("staff", "Ann", "Lee")].email == "lee.ann@lonestar.example"
     assert rows[("general", "", "leeds@lonestar.example")].email == "leeds@lonestar.example"
@@ -369,11 +369,11 @@ def test_mid_lead_extra_page_failure_keeps_the_lead(db, session_factory):
     db.commit()
     jid = make_job(db, enrich=True)
     link(db, jid, a, b)
-    pages = {**GOOD, "https://other.example/": "<p>Other Clinic Austin</p><a href='/team'>Team</a>"}
+    pages = {**GOOD, "https://other.example/": "<p>Other Clinic Austin</p><a href='/contact'>Contact</a>"}
     ok = site(pages)
 
     def fetch(url):
-        if url == "https://other.example/team":
+        if url == "https://other.example/contact":
             raise FetchFailed("down")
         return ok(url)
     searches = iter([["https://lonestar.example/"], ["https://other.example/"]])
@@ -426,10 +426,10 @@ def test_dead_first_root_does_not_fail_lead(db):
 def test_dead_extra_page_keeps_home_contacts(db):
     org = lead(db)
     status = enrich_lead(db, org, search=lambda q: ["https://lonestar.example/"],
-                         fetch=dead("https://lonestar.example/team"), counters={}, now=lambda: NOW)
+                         fetch=dead("https://lonestar.example/contact"), counters={}, now=lambda: NOW)
     db.commit()
     assert status == "enriched"
-    assert "billing@lonestar.example" in {c.email for c in web_contacts(db, org)}
+    assert "other@gmail.com" in {c.email for c in web_contacts(db, org)}
 
 
 def test_all_roots_dead_marks_failed_and_keeps_old_contacts(db):
@@ -484,7 +484,7 @@ def test_skipped_counter_is_summed_into_job(db, session_factory):
         stats["skipped"] += 1
         return site(GOOD)(url)
     run(session_factory, jid, lambda q: ["https://lonestar.example/"], fetch, stats=stats)
-    assert job(db, jid).counters["skipped"] == 3
+    assert job(db, jid).counters["skipped"] == 2
 
 
 def test_maps_website_is_used_and_web_search_is_skipped(db):
@@ -527,3 +527,44 @@ def test_practice_listing_with_another_name_counts_as_no_listing(db):
                          maps=lambda url: Listing(name="Seaside Cove Village", address=None, phone=None, website="https://wrong.example/"),
                          now=lambda: NOW)
     assert (status, len(queries), org.website) == ("enriched", 1, "https://lonestar.example/")
+
+
+def test_only_home_and_contact_page_are_fetched(db):
+    org = lead(db)
+    calls: list = []
+    enrich_lead(db, org, search=lambda q: ["https://lonestar.example/"], fetch=site(GOOD, calls), counters={}, now=lambda: NOW)
+    assert calls == ["https://lonestar.example/", "https://lonestar.example/contact"]
+    assert "zed@lonestar.example" not in {c.email for c in web_contacts(db, org)}
+
+
+def test_no_contact_link_tries_fallback_and_stops_at_first_page(db):
+    org = lead(db)
+    calls: list = []
+    pages = {"https://lonestar.example/": "<p>Lone Star Family Care Austin (512) 555-0101</p>",
+             "https://lonestar.example/contact": CONTACT, "https://lonestar.example/contact-us": CONTACT}
+    enrich_lead(db, org, search=lambda q: ["https://lonestar.example/"], fetch=site(pages, calls), counters={}, now=lambda: NOW)
+    assert calls == ["https://lonestar.example/", "https://lonestar.example/contact"]
+
+
+def test_team_page_fetched_only_when_contact_page_has_no_person_email(db):
+    org = lead(db)
+    calls: list = []
+    pages = {**GOOD, "https://lonestar.example/contact": "<p>Email info@lonestar.example</p>"}
+    enrich_lead(db, org, search=lambda q: ["https://lonestar.example/"], fetch=site(pages, calls), counters={}, now=lambda: NOW)
+    db.commit()
+    assert calls == ["https://lonestar.example/", "https://lonestar.example/contact", "https://lonestar.example/team"]
+    zed = {c.email for c in web_contacts(db, org) if c.first_name == "Zed"}
+    assert zed == {"zed@lonestar.example"}
+
+
+def test_team_fallback_paths_when_home_links_no_team_page(db):
+    org = lead(db)
+    calls: list = []
+    pages = {"https://lonestar.example/": "<p>Lone Star Family Care Austin (512) 555-0101</p>",
+             "https://lonestar.example/contact": "<p>Email info@lonestar.example</p>",
+             "https://lonestar.example/team": TEAM, "https://lonestar.example/providers": TEAM}
+    enrich_lead(db, org, search=lambda q: ["https://lonestar.example/"], fetch=site(pages, calls), counters={}, now=lambda: NOW)
+    db.commit()
+    assert calls == ["https://lonestar.example/", "https://lonestar.example/contact", "https://lonestar.example/our-team",
+                     "https://lonestar.example/team"]  # our-team 404s, team has the person's email: stop
+    assert "zed@lonestar.example" in {c.email for c in web_contacts(db, org)}
