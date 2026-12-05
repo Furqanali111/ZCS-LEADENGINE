@@ -25,6 +25,9 @@ SOURCE_KEY = "practice_website"
 SKIP = ("enriched", "rejected_by_user")
 COUNTERS = ("enrich_attempted", "websites_found", "no_website_found", "emails_found", "people_found",
             "pages_fetched", "blocked_by_robots", "skipped", "enrich_failures")
+TEAM_WORDS = ("team", "staff", "provider", "doctor", "physician", "leadership", "about", "meet", "management", "who-we-are")
+TEAM_FALLBACKS = ("our-team", "team", "providers", "about", "about-us")  # tried in order when the home page links to no team page
+TEAM_PAGES = 2  # at most this many team/about pages per website, and only while no email names a person
 AUTH_MESSAGE = "Brave Search rejected the API key. Check BRAVE_API_KEY and resume the job."
 
 
@@ -94,17 +97,20 @@ def enrich_lead(session: Session, org: Organization, *, search: Callable[[str], 
         parts = urlsplit(home.url)
         site = registrable_domain(parts.hostname or "")
         pages = [(home, text)]
-        links = relevant_links(page_links(home.html, home.url), site) or [urljoin(home.url, p) for p in FALLBACK_PATHS]
-        for url in links:
-            if url == home.url:
-                continue
-            try:
-                extra = fetch(url)
-            except FetchFailed:  # keep what the home page produced
-                continue
-            if extra is not None:
-                t = page_text(extra.html)
-                pages.append((extra, t))
+        # Contact page first (one fetch). Only if no email names a person yet, look at the team/provider/about pages for decision-makers.
+        links = page_links(home.html, home.url)
+        contact = relevant_links(links, site, limit=1, words=("contact",)) or [urljoin(home.url, p) for p in FALLBACK_PATHS]
+        if extra := _first_page(contact, home.url, fetch):
+            pages.append(extra)
+        if not _person_email(pages):
+            team = relevant_links(links, site, limit=TEAM_PAGES, words=TEAM_WORDS) or [urljoin(home.url, p) for p in TEAM_FALLBACKS]
+            loaded = 0  # a guessed path that 404s costs one fetch but does not count against the cap
+            for url in team:
+                if url not in {p.url for p, _ in pages} and (extra := _first_page([url], home.url, fetch)):
+                    pages.append(extra)
+                    loaded += 1
+                    if loaded == TEAM_PAGES or _person_email(pages):
+                        break
         org.website = f"{parts.scheme}://{parts.netloc}/"
         org.website_evidence = {"page_url": home.url, "check": check, "checked_at": stamp.isoformat()}
         org.enrichment_status = "enriched"
@@ -113,6 +119,27 @@ def enrich_lead(session: Session, org: Organization, *, search: Callable[[str], 
     org.enriched_at = stamp
     rescore_org(session, org)
     return org.enrichment_status
+
+
+def _first_page(urls: list[str], home_url: str, fetch: Callable[[str], Page | None]) -> tuple[Page, str] | None:
+    """The first of urls that loads. A dead URL must not fail the lead: the home page's contacts are kept."""
+    for url in urls:
+        if url == home_url:
+            continue
+        try:
+            page = fetch(url)
+        except FetchFailed:
+            continue
+        if page is not None:
+            return page, page_text(page.html)
+    return None
+
+
+def _person_email(pages: list[tuple[Page, str]]) -> bool:
+    """True once some address on these pages names a person found on them (shortcut: ignores the NPI official, who only adds matches)."""
+    people = [p for _, t in pages for p in extract_people(t)]
+    return any(_token_match(h.email, p.first_name, p.last_name)
+               for page, t in pages for h in extract_emails(page.html, t) for p in people)
 
 
 def _token_match(email: str, first: str, last: str) -> bool:
