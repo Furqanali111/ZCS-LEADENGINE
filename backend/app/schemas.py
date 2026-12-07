@@ -124,6 +124,7 @@ class LeadFilters(BaseModel):
     has_phone: bool | None = None
     has_email: bool | None = None
     email_sent: bool | None = None
+    phone_key: str | None = Field(default=None, pattern=r"^\d+$")  # digits of the Phone column, as grouped
 
     @field_validator("state", mode="before")
     @classmethod
@@ -319,6 +320,16 @@ class RelatedOut(BaseModel):
     reasons: list[str]
 
 
+class SameOfficialOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    city: str | None
+    state: str | None
+    phone: str | None
+    crm_status: str
+    owner: str | None
+
+
 class LeadOut(BaseModel):
     id: uuid.UUID
     npi: str
@@ -351,6 +362,9 @@ class LeadOut(BaseModel):
     maps_status: str = "not_run"
     maps_url: str | None = None
     contact: ContactOut | None
+    official_lead_count: int = 0  # leads listing this lead's authorized official, itself included
+    number_owners: list[str] = []  # who is working another open lead on this phone, whatever the filters
+    group_ids: list[uuid.UUID] = []  # grouped list only: matching leads sharing this phone, itself included
     contacts: list[ContactOut]
     locations: list[LocationOut]
     score: ScoreOut | None
@@ -359,7 +373,8 @@ class LeadOut(BaseModel):
 
 class LeadPage(BaseModel):
     items: list[LeadOut]
-    total: int
+    total: int  # rows: leads, or phone groups when grouped
+    lead_total: int  # leads matching the filters
     page: int
     page_size: int
 

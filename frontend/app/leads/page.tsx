@@ -7,7 +7,7 @@ import { LeadFilters } from "@/components/lead-filters";
 import { LeadsTable, PAGE_SIZES } from "@/components/leads-table";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
-import { ApiError, exportLeadsFile, listLeads, type LeadFilters as Filters, type LeadPage } from "@/lib/api";
+import { ApiError, exportLeadsFile, listLeads, type Lead, type LeadFilters as Filters, type LeadPage } from "@/lib/api";
 import { CRM_STATUSES, ORG_TYPES, PRIORITIES, US_STATES } from "@/lib/constants";
 
 const FILTER_KEYS = ["q", "state", "specialty", "organization_type", "priority", "min_score", "crm_status", "owner", "search_job_id", "follow_up", "has_website", "has_email", "email_sent"] as const;
@@ -49,6 +49,7 @@ function LeadsView() {
   const sizeParam = Number(params.get("size"));
   const pageSize = PAGE_SIZES.includes(sizeParam) ? sizeParam : 50;
   const order = params.get("order") === "asc" ? "asc" : "desc";
+  const grouped = params.get("group") !== "off";
 
   // Every filter, sort and page change goes through the URL, so a refresh keeps it. Page resets unless given.
   const update = useCallback(
@@ -98,12 +99,12 @@ function LeadsView() {
   }, [filterSig]);
 
   // The result is keyed by its request, so "loading" is derived and no state is set synchronously in the effect.
-  const reqKey = JSON.stringify({ filters, page, pageSize, sort, order });
+  const reqKey = JSON.stringify({ filters, page, pageSize, sort, order, grouped });
   const [result, setResult] = useState<{ key: string; data?: LeadPage; error?: string } | null>(null);
   useEffect(() => {
     let cancelled = false;
     const t = setTimeout(() => {
-      listLeads({ ...filters, page, page_size: pageSize, sort, order })
+      listLeads({ ...filters, page, page_size: pageSize, sort, order, group: grouped ? "phone" : undefined })
         .then((data) => !cancelled && setResult({ key: reqKey, data }))
         .catch((e) => !cancelled && setResult({ key: reqKey, error: e instanceof ApiError ? e.message : "Could not load leads." }));
     }, 0);
@@ -120,7 +121,14 @@ function LeadsView() {
 
   const [exporting, setExporting] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
-  const total = data?.total ?? 0;
+  const total = data?.lead_total ?? 0;
+
+  // The other leads on a grouped row's number, under the same filters and sort.
+  // shortcut: one page of 200, the largest shared number today has 49 leads; page it if a group passes 200.
+  const loadGroup = (head: Lead) =>
+    listLeads({ ...filters, phone_key: (head.phone ?? "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, ""), sort, order, page_size: 200 }).then((r) =>
+      r.items.filter((l) => l.id !== head.id),
+    );
 
   async function doExport() {
     setExporting(true);
@@ -147,7 +155,7 @@ function LeadsView() {
     <div className="space-y-4">
       <PageHeader
         title="Leads"
-        description={data ? `${total.toLocaleString("en-US")} ${total === 1 ? "lead" : "leads"} match the current filters.` : undefined}
+        description={data ? `${total.toLocaleString("en-US")} ${total === 1 ? "lead" : "leads"} match the current filters${data.total < total ? `, on ${data.total.toLocaleString("en-US")} rows` : ""}.` : undefined}
         actions={
           <Button onClick={doExport} disabled={exporting || total === 0}>
             <Download aria-hidden />
@@ -185,6 +193,9 @@ function LeadsView() {
             pageSize={pageSize}
             selected={selected}
             onSelect={setSelected}
+            grouped={grouped}
+            onGrouped={(on) => update({ group: on ? undefined : "off" })}
+            loadGroup={loadGroup}
             onSort={(col) => update({ sort: col, order: col === sort ? (order === "asc" ? "desc" : "asc") : col === "name" || col === "follow_up" ? "asc" : "desc" })}
             onPage={(p) => update({ page: p > 1 ? String(p) : undefined })}
             onPageSize={(n) => update({ size: n === 50 ? undefined : String(n) })}

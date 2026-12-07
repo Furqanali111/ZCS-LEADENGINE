@@ -1,7 +1,7 @@
 import re
 from urllib.parse import urlparse
 
-from sqlalchemy import Integer, cast, exists, func, or_, select, tuple_
+from sqlalchemy import Integer, and_, cast, exists, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models import Contact, Organization
@@ -28,20 +28,37 @@ def site_domain(url: str | None) -> str:
     return registrable_domain(urlparse(u if "//" in u else f"//{u}").hostname or "") if u else ""
 
 
-def related_leads(session: Session, org: Organization) -> list[dict]:
-    """One query: each reason is a boolean column, rows with none are dropped. Website is confirmed in Python."""
-    O = Organization
+def _officials(session: Session, org: Organization):
+    """Condition "this contact is one of org's authorized officials, by name", or None when org has none."""
     off = Contact.role == "authorized_official"
     pairs = [(f.strip().lower(), l.strip().lower()) for f, l in session.execute(
         select(Contact.first_name, Contact.last_name).where(Contact.organization_id == org.id, off)) if f.strip() and l.strip()]
+    return and_(off, tuple_(func.lower(func.trim(Contact.first_name)), func.lower(func.trim(Contact.last_name))).in_(pairs)) if pairs else None
+
+
+def same_official_leads(session: Session, org: Organization) -> list[dict]:
+    """Every other lead listing the same official. Uncapped: the largest group today is a few hundred rows."""
+    match = _officials(session, org)
+    if match is None:
+        return []
+    O = Organization
+    return [dict(r) for r in session.execute(
+        select(O.id, O.name, O.city, O.state, O.phone, O.crm_status, O.owner)
+        .where(O.id != org.id, exists().where(Contact.organization_id == O.id, match))
+        .order_by(O.state, O.city, O.name, O.id)).mappings()]
+
+
+def related_leads(session: Session, org: Organization) -> list[dict]:
+    """One query: each reason is a boolean column, rows with none are dropped. Website is confirmed in Python."""
+    O = Organization
+    official = _officials(session, org)
     digits = re.sub(r"^1(?=\d{10}$)", "", re.sub(r"\D", "", org.phone or ""))
     parent, name, domain = (org.parent_organization_name or "").strip().lower(), norm_name(org.name), site_domain(org.website)
     flags = {
         "same_phone": _digits(O.phone) == digits if digits else None,
         "same_name": _sql_name(O.name) == name if name else None,
         "same_parent": func.lower(func.trim(O.parent_organization_name)) == parent if parent else None,
-        "same_official": exists().where(Contact.organization_id == O.id, off,
-            tuple_(func.lower(func.trim(Contact.first_name)), func.lower(func.trim(Contact.last_name))).in_(pairs)) if pairs else None,
+        "same_official": exists().where(Contact.organization_id == O.id, official) if official is not None else None,
         "same_website": O.website.ilike(f"%{domain}%") if domain else None,
     }
     flags = {k: v for k, v in flags.items() if v is not None}
