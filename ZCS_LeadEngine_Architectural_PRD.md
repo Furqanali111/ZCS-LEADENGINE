@@ -742,6 +742,10 @@ Suggested endpoints:
   PATCH                   `/api/leads/{id}`              Update editable lead
                                                          fields/status
 
+  GET                     `/api/leads/{id}/same-official` Other leads with the
+                                                         same authorized
+                                                         official
+
   GET                     `/api/leads/{id}/activities`   List activity history
 
   POST                    `/api/leads/{id}/activities`   Add activity

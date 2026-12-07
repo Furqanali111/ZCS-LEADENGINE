@@ -1,7 +1,7 @@
 import re
 from datetime import date
 
-from sqlalchemy import Select, exists, func, or_, select
+from sqlalchemy import Select, exists, func, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -9,6 +9,7 @@ from app.constants import CLOSED_STATUSES
 from app.models import Contact, LeadScore, Location, Organization, OrganizationPhone, SearchJob, SearchJobLead, SourceRecord
 from app.schemas import LeadFilters
 from app.services.scoring import ScoreResult, load_config, score
+from app.services.suppression import _digits
 from app.sources.npi_registry import normalize
 
 
@@ -95,6 +96,32 @@ def searched_specialties(session: Session, org_ids: list) -> dict:
     return {k: list(v.values()) for k, v in names.items()}
 
 
+def official_lead_counts(session: Session, orgs: list) -> dict:
+    """For each lead's authorized official, how many leads list that name (the same rule as related "same_official")."""
+    names = {c.organization_id: (c.first_name.strip().lower(), c.last_name.strip().lower())
+             for o in orgs for c in o.contacts if c.role == "authorized_official"}
+    names = {k: v for k, v in names.items() if all(v)}
+    if not names:
+        return {}
+    key = (func.lower(func.trim(Contact.first_name)), func.lower(func.trim(Contact.last_name)))
+    counts = {(f, l): n for f, l, n in session.execute(
+        select(*key, func.count(Contact.organization_id.distinct()))
+        .where(Contact.role == "authorized_official", tuple_(*key).in_(set(names.values()))).group_by(*key))}
+    return {k: counts.get(v, 0) for k, v in names.items()}
+
+
+def number_owners(session: Session, orgs: list) -> dict:
+    """For each lead, who owns another open lead on the same phone. Ignores the list filters, which would hide them."""
+    keys = {o.id: re.sub(r"^1(?=\d{10}$)", "", re.sub(r"\D", "", o.phone or "")) for o in orgs}
+    if not any(keys.values()):
+        return {}
+    digits = _digits(Organization.phone)
+    owned = session.execute(select(digits, Organization.id, Organization.owner).where(
+        digits.in_({k for k in keys.values() if k}), Organization.owner.is_not(None),
+        Organization.crm_status.not_in(CLOSED_STATUSES))).all()
+    return {org_id: sorted({owner for d, other, owner in owned if d == key and other != org_id}) for org_id, key in keys.items()}
+
+
 def _search(q: str):
     """One box over every text column of the lead, its contacts, extra phones and locations.
     Phone columns also match on digits only, so "(602) 555-0100" finds 6025550100."""
@@ -147,6 +174,8 @@ def lead_query(filters: LeadFilters) -> Select:
         stmt = stmt.where(o.website.is_not(None) if filters.has_website else o.website.is_(None))
     if filters.has_phone is not None:
         stmt = stmt.where(o.phone.is_not(None) if filters.has_phone else o.phone.is_(None))
+    if filters.phone_key:
+        stmt = stmt.where(_digits(o.phone) == filters.phone_key)
     if filters.has_email is not None:
         has = exists().where(Contact.organization_id == o.id, Contact.email.is_not(None))
         stmt = stmt.where(has if filters.has_email else ~has)

@@ -76,3 +76,14 @@ def test_capped_at_20_and_404(client, db):
         make(db, str(i), f"Org {i}", parent_organization_name="Grp")
     assert len(client.get(f"/api/leads/{a.id}/related").json()) == 20
     assert client.get("/api/leads/00000000-0000-0000-0000-000000000000/related").status_code == 404
+
+
+def test_official_lead_count_on_list_and_detail(client, db):
+    a, b, c, d = (make(db, n, n) for n in "1234")
+    official(db, a, "Jane", "Doe")
+    official(db, b, " jane", "DOE ")
+    official(db, c, "Jane", "Doe", role="staff")  # not an official: neither counted nor marked
+    official(db, d, "Solo", "Person")
+    got = {x["id"]: x["official_lead_count"] for x in client.get("/api/leads").json()["items"]}
+    assert got == {str(a.id): 2, str(b.id): 2, str(c.id): 0, str(d.id): 1}
+    assert client.get(f"/api/leads/{a.id}").json()["official_lead_count"] == 2

@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { requireName } from "@/lib/me";
+import { requireName, useName } from "@/lib/me";
 import { ApiError, patchLead, patchLeadStatus, type Lead, type LeadPage } from "@/lib/api";
 import { CLOSED_STATUSES, CRM_STATUSES, PRIORITIES } from "@/lib/constants";
 import { SELECT_CLASS } from "@/lib/ui";
@@ -74,6 +74,9 @@ export function LeadsTable({
   pageSize,
   selected,
   onSelect,
+  grouped,
+  onGrouped,
+  loadGroup,
   onSort,
   onPage,
   onPageSize,
@@ -85,6 +88,9 @@ export function LeadsTable({
   pageSize: number;
   selected: Set<string>;
   onSelect: (s: Set<string>) => void;
+  grouped: boolean;
+  onGrouped: (on: boolean) => void;
+  loadGroup: (head: Lead) => Promise<Lead[]>;
   onSort: (c: SortCol) => void;
   onPage: (p: number) => void;
   onPageSize: (n: number) => void;
@@ -102,6 +108,7 @@ export function LeadsTable({
     return () => document.removeEventListener("mousedown", away);
   }, []);
   const hidden = useHiddenColumns();
+  const me = useName();
   const show = (k: string) => !hidden.has(k);
   const colCount = 4 + OPTIONAL_COLUMNS.filter((c) => show(c.key)).length; // checkbox, organization, score, status
   // Saved or in-flight status values, keyed by lead id; removed on failure so the row reverts to the server value.
@@ -110,6 +117,9 @@ export function LeadsTable({
   const [ownerOverride, setOwnerOverride] = useState<Record<string, string | null>>({}); // the server may set the owner when a status changes
   // One request per row at a time, so the shown value never has two writers.
   const [pending, setPending] = useState<Set<string>>(new Set());
+
+  // Opened phone groups, kept with the page they belong to, so a new filter, sort or page starts closed.
+  const [groups, setGroups] = useState<{ data: LeadPage; open: Record<string, Lead[] | "loading"> } | null>(null);
 
   if (data.total === 0) {
     return <p className="rounded-xl border border-dashed bg-card p-8 text-center text-sm text-muted-foreground">No leads match these filters.</p>;
@@ -129,22 +139,44 @@ export function LeadsTable({
   const from = (data.page - 1) * pageSize + 1;
   const to = from + data.items.length - 1;
   const lastPage = Math.max(1, Math.ceil(data.total / pageSize));
-  const allOnPage = data.items.length > 0 && data.items.every((l) => selected.has(l.id));
-  const someOnPage = data.items.some((l) => selected.has(l.id));
+  const idsOf = (l: Lead) => (l.group_ids.length > 1 ? l.group_ids : [l.id]); // a grouped row stands for its whole number
+  const pageIds = data.items.flatMap(idsOf);
+  const allOnPage = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+  const someOnPage = pageIds.some((id) => selected.has(id));
+  const openGroups = groups?.data === data ? groups.open : {};
+  const rows = data.items.flatMap((l) => {
+    const members = openGroups[l.id];
+    return [{ lead: l, member: false }, ...(Array.isArray(members) ? members.map((m) => ({ lead: m, member: true })) : [])];
+  });
 
-  function toggle(id: string, on: boolean) {
+  function toggle(ids: string[], on: boolean) {
     const next = new Set(selected);
-    if (on) next.add(id);
-    else next.delete(id);
-    onSelect(next);
-  }
-  function togglePage(on: boolean) {
-    const next = new Set(selected);
-    for (const l of data.items) {
-      if (on) next.add(l.id);
-      else next.delete(l.id);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
     }
     onSelect(next);
+  }
+
+  function setGroup(headId: string, value: Lead[] | "loading" | undefined) {
+    setGroups((g) => {
+      const open = { ...(g?.data === data ? g.open : {}) };
+      if (value === undefined) delete open[headId];
+      else open[headId] = value;
+      return { data, open };
+    });
+  }
+
+  async function toggleGroup(head: Lead) {
+    if (openGroups[head.id] === "loading") return;
+    if (openGroups[head.id]) return setGroup(head.id, undefined);
+    setGroup(head.id, "loading");
+    try {
+      setGroup(head.id, await loadGroup(head));
+    } catch (e) {
+      setGroup(head.id, undefined);
+      onMessage(`${head.name}: could not load the other leads at this number. ${e instanceof ApiError ? e.message : "Unknown error."}`, true);
+    }
   }
 
   async function changeSent(lead: Lead, value: boolean) {
@@ -198,9 +230,14 @@ export function LeadsTable({
 
   return (
     <div className="space-y-3">
+      <div className="flex items-center justify-end gap-4 text-sm">
+      <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+        <input type="checkbox" className="size-4" checked={grouped} onChange={(e) => onGrouped(e.target.checked)} />
+        Group by phone
+      </label>
       <details
         ref={colsMenu}
-        className="relative ml-auto w-fit text-sm"
+        className="relative w-fit"
         onKeyDown={(e) => {
           if (e.key !== "Escape" || !e.currentTarget.open) return;
           e.currentTarget.open = false;
@@ -224,6 +261,7 @@ export function LeadsTable({
           ))}
         </fieldset>
       </details>
+      </div>
       <div className="overflow-hidden rounded-xl border bg-card shadow-xs">
         <Table containerClassName="max-h-[calc(100vh-18rem)] min-h-64" className="min-w-[72rem] text-[13px]">
           <TableHeader className="[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted [&_th]:shadow-[inset_0_-1px_0_var(--border)]">
@@ -233,7 +271,7 @@ export function LeadsTable({
                   aria-label="Select all leads on this page"
                   checked={allOnPage}
                   indeterminate={someOnPage && !allOnPage}
-                  onCheckedChange={(v) => togglePage(v)}
+                  onCheckedChange={(v) => toggle(pageIds, v)}
                 />
               </TableHead>
               <SortHead col="name" label="Organization" sort={sort} order={order} onSort={onSort} />
@@ -253,7 +291,11 @@ export function LeadsTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {data.items.map((l) => {
+            {rows.map(({ lead: l, member }) => {
+              const ids = member ? [l.id] : idsOf(l);
+              const picked = ids.filter((id) => selected.has(id)).length;
+              const others = ids.length - 1;
+              const working = l.number_owners.filter((n) => n.toLowerCase() !== me.toLowerCase());
               const open = expanded === l.id;
               const detailId = `detail-${l.id}`;
               const contactName = [l.contact?.first_name, l.contact?.last_name].filter(Boolean).join(" ");
@@ -264,7 +306,7 @@ export function LeadsTable({
               return (
                 <Fragment key={l.id}>
                   <TableRow
-                    className="cursor-pointer"
+                    className={member ? "cursor-pointer bg-muted/30" : "cursor-pointer"}
                     data-state={selected.has(l.id) ? "selected" : undefined}
                     onClick={(e) => {
                       if ((e.target as HTMLElement).closest("a,button,select,input,[role=checkbox],label")) return;
@@ -272,9 +314,14 @@ export function LeadsTable({
                     }}
                   >
                     <TableCell>
-                      <Checkbox aria-label={`Select ${l.name}`} checked={selected.has(l.id)} onCheckedChange={(v) => toggle(l.id, v)} />
+                      <Checkbox
+                        aria-label={others ? `Select ${l.name} and ${others} more at this number` : `Select ${l.name}`}
+                        checked={picked === ids.length}
+                        indeterminate={picked > 0 && picked < ids.length}
+                        onCheckedChange={(v) => toggle(ids, v)}
+                      />
                     </TableCell>
-                    <TableCell className="min-w-44 whitespace-normal">
+                    <TableCell className={`min-w-44 whitespace-normal ${member ? "pl-8" : ""}`}>
                       <div className="flex items-start gap-1">
                         <button
                           type="button"
@@ -289,6 +336,7 @@ export function LeadsTable({
                         <Link href={`/lead?id=${l.id}`} className={`font-medium ${LINK}`}>
                           {l.name}
                         </Link>
+                        {member && <span className="sr-only">, same phone number as the row above</span>}
                         {l.organization_type === "solo_provider" && (
                           <Badge variant="outline" className="ml-1 shrink-0">
                             Solo
@@ -296,6 +344,24 @@ export function LeadsTable({
                         )}
                         {l.suppressed && <ToneBadge tone="danger" className="ml-1 shrink-0">Suppressed</ToneBadge>}
                       </div>
+                      {!member && others > 0 && (
+                        <button
+                          type="button"
+                          aria-expanded={Array.isArray(openGroups[l.id])}
+                          aria-disabled={openGroups[l.id] === "loading"}
+                          onClick={() => toggleGroup(l)}
+                          className={`ml-5 mt-0.5 text-xs font-medium text-primary ${LINK}`}
+                        >
+                          {openGroups[l.id] === "loading" ? "Loading..." : Array.isArray(openGroups[l.id]) ? `Hide ${others} at this number` : `+${others} more at this number`}
+                        </button>
+                      )}
+                      {working.length > 0 && (
+                        <div className="ml-5 mt-1">
+                          <ToneBadge tone="warning">
+                            {working.join(", ")} {working.length === 1 ? "is" : "are"} working this number
+                          </ToneBadge>
+                        </div>
+                      )}
                     </TableCell>
                     {show("specialty") && (
                       <TableCell className="min-w-36 whitespace-normal" title={l.primary_taxonomy_desc ?? undefined}>
@@ -317,6 +383,11 @@ export function LeadsTable({
                           <>
                             {contactName}
                             {l.contact?.title && <span className="text-muted-foreground">, {l.contact.title}</span>}
+                            {l.official_lead_count > 1 && (
+                              <div className="mt-0.5">
+                                <ToneBadge tone="warning">Official on {l.official_lead_count} leads</ToneBadge>
+                              </div>
+                            )}
                           </>
                         ) : (
                           NONE

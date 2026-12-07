@@ -4,20 +4,20 @@ from typing import Annotated, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import String, cast, func, or_, select, update
 from sqlalchemy.orm import Session, joinedload, object_session, selectinload
 
 from app.constants import CLOSED_STATUSES
 from app.db import get_session
 from app.errors import AppError
 from app.models import Contact, LeadActivity, Organization, SourceConfig, SourceRecord
-from app.schemas import ActivityIn, EmailIn, ActivityOut, ActivityPage, LeadFilters, LeadOut, LeadPage, LeadPatch, RelatedOut
+from app.schemas import ActivityIn, EmailIn, ActivityOut, ActivityPage, LeadFilters, LeadOut, LeadPage, LeadPatch, RelatedOut, SameOfficialOut
 from app.services.activities import add_activity, change_status
 from app.services.maps import enrich_maps, maps_url
-from app.services.related import related_leads
+from app.services.related import related_leads, same_official_leads
 from app.sources import gmaps
-from app.services.leads import lead_query, primary_email, rescore_org, searched_specialties, sorted_contacts
-from app.services.suppression import suppressed_ids
+from app.services.leads import lead_query, number_owners, official_lead_counts, primary_email, rescore_org, searched_specialties, sorted_contacts
+from app.services.suppression import _digits, suppressed_ids
 
 router = APIRouter(prefix="/api/leads")
 owners_router = APIRouter(prefix="/api/owners")
@@ -64,7 +64,7 @@ LOADS = (selectinload(Organization.contacts), selectinload(Organization.location
          joinedload(Organization.score), selectinload(Organization.source_records).defer(SourceRecord.raw))
 # The table needs only contacts and phones; locations, score and source feed the expanded row, which fetches GET /{id}.
 LIST_LOADS = (selectinload(Organization.contacts), selectinload(Organization.phones))
-PLAIN = [f for f in LeadOut.model_fields if f not in ("contact", "contacts", "primary_email", "phones", "locations", "score", "source", "suppressed", "specialties")]
+PLAIN = [f for f in LeadOut.model_fields if f not in ("contact", "contacts", "primary_email", "phones", "locations", "score", "source", "suppressed", "specialties", "official_lead_count", "group_ids", "number_owners")]
 
 
 def _phones(org: Organization, npi_src: SourceRecord | None = None) -> list[dict]:
@@ -74,16 +74,25 @@ def _phones(org: Organization, npi_src: SourceRecord | None = None) -> list[dict
                    "differs_from_npi": p.differs_from_npi, "listing_address": p.listing_address} for p in sorted(org.phones, key=lambda p: p.collected_at)]
 
 
-def _out(org: Organization, suppressed: bool = False, light: bool = False, specialties: list[str] | None = None) -> LeadOut:
+def _out(org: Organization, suppressed: bool = False, light: bool = False, specialties: list[str] | None = None,
+         official_leads: int | None = None, group_ids: list | None = None,
+         owners: list[str] | None = None) -> LeadOut:
     """light: the list row, built without locations, score and source (not loaded, so touching them would query per row).
-    specialties: the list passes them in one query for the whole page; a single lead looks its own up."""
+    specialties, official_leads: the list passes them in one query each for the whole page; a single lead looks its own up."""
     if specialties is None:
         specialties = searched_specialties(object_session(org), [org.id]).get(org.id, [])
+    if official_leads is None:
+        official_leads = official_lead_counts(object_session(org), [org]).get(org.id, 0)
+    if owners is None:
+        owners = number_owners(object_session(org), [org]).get(org.id, [])
     by_role = {c.role: c for c in org.contacts}
     src = None if light else max(org.source_records, key=lambda s: s.collected_at, default=None)
     return LeadOut.model_validate({
         **{f: getattr(org, f) for f in PLAIN},
         "contact": by_role.get("authorized_official") or by_role.get("provider"),
+        "official_lead_count": official_leads,
+        "group_ids": group_ids or [],
+        "number_owners": owners,
         "contacts": sorted_contacts(org),
         "primary_email": primary_email(org),
         "phones": _phones(org, src),
@@ -99,20 +108,46 @@ def _out(org: Organization, suppressed: bool = False, light: bool = False, speci
 @router.get("", response_model=LeadPage)
 def list_leads(filters: Annotated[LeadFilters, Query()], session: Session = Depends(get_session),
                page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200),
-               sort: Literal["score", "name", "updated", "follow_up", "email", "website"] = "score", order: Literal["asc", "desc"] = "desc"):
+               sort: Literal["score", "name", "updated", "follow_up", "email", "website"] = "score", order: Literal["asc", "desc"] = "desc",
+               group: Literal["phone"] | None = None):
     base = lead_query(filters)
     col = SORTS[sort]
-    col = col.asc().nulls_last() if order == "asc" else col.desc().nulls_last()
-    # The total rides along as a window count (one round trip fewer); only an empty page needs a separate count.
-    stmt = (base.add_columns(func.count().over()).options(*LIST_LOADS).order_by(col, Organization.id)
-            .limit(page_size).offset((page - 1) * page_size))
-    rows = session.execute(stmt).all()
+
+    def ordered(c):
+        return c.asc().nulls_last() if order == "asc" else c.desc().nulls_last()
+
+    members: dict = {}
+    # No phone (or no digits in it) groups by the lead's own id, so those are never lumped together.
+    key = func.coalesce(func.nullif(_digits(Organization.phone), ""), cast(Organization.id, String))
+    if group:
+        ranked = base.with_only_columns(
+            Organization.id.label("id"), col.label("sort_value"),
+            func.row_number().over(partition_by=key, order_by=(ordered(col), Organization.id)).label("rn"),
+            func.array_agg(Organization.id).over(partition_by=key).label("ids"),
+        ).subquery()
+        # The window count runs after rn == 1, so total is the number of groups; lead_total adds up their sizes.
+        stmt = (select(Organization, func.count().over(), func.sum(func.cardinality(ranked.c.ids)).over(), ranked.c.ids)
+                .join(ranked, ranked.c.id == Organization.id).where(ranked.c.rn == 1)
+                .options(*LIST_LOADS).order_by(ordered(ranked.c.sort_value), Organization.id))
+    else:
+        # The total rides along as a window count (one round trip fewer); only an empty page needs a separate count.
+        stmt = base.add_columns(func.count().over()).options(*LIST_LOADS).order_by(ordered(col), Organization.id)
+    rows = session.execute(stmt.limit(page_size).offset((page - 1) * page_size)).all()
     orgs = [r[0] for r in rows]
-    total = rows[0][1] if rows else session.scalar(select(func.count()).select_from(base.subquery()))
+    if rows:
+        total, lead_total = rows[0][1], int(rows[0][2]) if group else rows[0][1]
+        members = {r[0].id: r[3] for r in rows} if group else {}
+    else:
+        lead_total = total = session.scalar(select(func.count()).select_from(base.subquery()))
+        if group:
+            total = session.scalar(select(func.count()).select_from(base.with_only_columns(key).distinct().subquery()))
     hit = suppressed_ids(session, [o.id for o in orgs])
     found = searched_specialties(session, [o.id for o in orgs])
-    return LeadPage(items=[_out(o, o.id in hit, light=True, specialties=found.get(o.id, [])) for o in orgs],
-                    total=total, page=page, page_size=page_size)
+    officials = official_lead_counts(session, orgs)
+    owners = number_owners(session, orgs)
+    return LeadPage(items=[_out(o, o.id in hit, light=True, specialties=found.get(o.id, []), official_leads=officials.get(o.id, 0), group_ids=members.get(o.id), owners=owners.get(o.id, []))
+                           for o in orgs],
+                    total=total, lead_total=lead_total, page=page, page_size=page_size)
 
 
 def _load(session: Session, lead_id: str, options=()) -> Organization:
@@ -173,6 +208,11 @@ def lookup_maps(lead_id: str, session: Session = Depends(get_session), lookup=De
 @router.get("/{lead_id}/related", response_model=list[RelatedOut])
 def get_related(lead_id: str, session: Session = Depends(get_session)):
     return related_leads(session, _load(session, lead_id))
+
+
+@router.get("/{lead_id}/same-official", response_model=list[SameOfficialOut])
+def get_same_official(lead_id: str, session: Session = Depends(get_session)):
+    return same_official_leads(session, _load(session, lead_id))
 
 
 @router.patch("/{lead_id}", response_model=LeadOut)

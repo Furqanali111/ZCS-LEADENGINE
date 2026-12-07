@@ -130,6 +130,9 @@ export type Lead = {
   maps_status: string;
   maps_url: string | null;
   contact: Contact | null;
+  official_lead_count: number; // leads listing this authorized official, itself included
+  number_owners: string[]; // who is working another open lead on this phone
+  group_ids: string[]; // grouped list only: matching leads sharing this phone, itself included
   contacts: Contact[];
   locations: LeadLocation[];
   score: { components: Record<string, unknown>; config_version: string; calculated_at: string } | null;
@@ -138,7 +141,8 @@ export type Lead = {
 
 export type LeadPhone = { phone: string; source_key: string; source_url: string | null; collected_at: string | null; differs_from_npi: boolean; listing_address?: string | null };
 
-export type LeadPage = { items: Lead[]; total: number; page: number; page_size: number };
+// total counts rows (phone groups when grouped), lead_total counts leads
+export type LeadPage = { items: Lead[]; total: number; lead_total: number; page: number; page_size: number };
 
 export type LeadFilters = {
   q?: string;
@@ -158,6 +162,8 @@ export type LeadFilters = {
 };
 
 export type ListLeadsParams = LeadFilters & {
+  group?: "phone";
+  phone_key?: string;
   page?: number;
   page_size?: number;
   sort?: "score" | "name" | "updated" | "follow_up" | "email" | "website";
@@ -271,6 +277,9 @@ export type RelatedLead = {
   reasons: string[];
 };
 export const getRelatedLeads = (id: string) => json<RelatedLead[]>(`/api/leads/${id}/related`);
+
+export type SameOfficialLead = Pick<RelatedLead, "id" | "name" | "city" | "state" | "crm_status" | "owner"> & { phone: string | null };
+export const getSameOfficial = (id: string) => json<SameOfficialLead[]>(`/api/leads/${id}/same-official`);
 
 export type Activity = {
   id: string;
